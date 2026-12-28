@@ -46,6 +46,8 @@ export class Bridge extends DurableObject {
     }
     // The upload broke off, so there will be no answer: its place is free again.
     if (pathname.startsWith("/broke/")) { this.calls.get(pathname.slice(7))?.(new Response("the upload broke off", { status: 504 })); return new Response("ok"); }
+    // The Pixel has this one already (an earlier copy got through), so the answer comes without sending it again.
+    if (pathname.startsWith("/have/")) { const body = await request.arrayBuffer(); this.choices.get(pathname.slice(6))?.(new Response(body, { headers: { "X-From": "pixel" } })); return new Response("ok"); }
     if (pathname.startsWith("/ack/")) { this.acks.get(pathname.slice(5))?.(); return new Response("ok"); }
     return new Response("not found", { status: 404 });
   }
@@ -92,7 +94,10 @@ export class Bridge extends DurableObject {
         this.moving = Date.now();
         const call = this.line.shift();
         const may = await this.may(call.request).catch(() => false);
-        if (may) {
+        if (may instanceof Response) {
+          no = 0; // read to its end and thrown away: an answer in the middle of an upload would look like a broken connection
+          (call.request.body?.pipeTo(new WritableStream()) ?? Promise.resolve()).catch(() => {}).then(() => call.resolve(may));
+        } else if (may) {
           no = 0; this.active++;
           Promise.race([new Promise((drop) => this.under.set(call.name, drop)), this.send(call.request)]).catch(() => new Response("the upload broke off", { status: 504 })).then(call.resolve).finally(() => { this.active--; if (this.under.get(call.name)) this.under.delete(call.name); this.move(); });
         } else {

@@ -27,6 +27,13 @@ class Api(private val store: Store, private val log: (String) -> Unit, private v
         return try { store.register(described(who, item)); true } catch (e: BadRequest) { e.status != 503 }
     }
 
+    /** The answer for a part that is already here, which then need not be sent again. */
+    fun have(who: Device, r: Request): Response? {
+        val p = r.path.trim('/').split('/')
+        if (r.method != "PUT" || p.size != 5 || who.invited || '.' in p[2] || !store.hasChunk(who.inner(p[2]), p[4].toIntOrNull() ?: return null)) return null
+        return answer(who, store.finish(who.inner(p[2])))
+    }
+
     private fun route(who: Device, r: Request, p: List<String>): Response = when {
         r.method == "POST" && p == listOf("v1", "join") -> ok(join(who, JSONObject(text(r)).optString("key")))
         who.invited -> error(403, "an invitation can only be used to join")

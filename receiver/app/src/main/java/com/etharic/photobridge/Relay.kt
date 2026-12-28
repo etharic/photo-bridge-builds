@@ -24,7 +24,9 @@ class Response(val status: Int, val body: String)
  */
 class RelayClient(private val url: String, private val key: String, private val devices: Devices, private val log: (String) -> Unit,
                   /** Whether this file may be sent now. Asked without its content; until then the relay keeps it in line. */
-                  private val may: (Device, Request) -> Boolean = { _, _ -> true }, private val handle: (Device, Request) -> Response) {
+                  private val may: (Device, Request) -> Boolean = { _, _ -> true },
+                  /** The answer for a part that is already here, or null. */
+                  private val have: (Device, Request) -> Response? = { _, _ -> null }, private val handle: (Device, Request) -> Response) {
     private val session = java.util.UUID.randomUUID().toString()
     @Volatile private var running = true
     @Volatile var lastContact = 0L; private set
@@ -60,20 +62,22 @@ class RelayClient(private val url: String, private val key: String, private val 
         try {
             val id = pull.getHeaderField("X-Id")
             if (pull.getHeaderField("X-Ask") != null) { // a call that cannot be read may come: it is refused below, like any other
-                val yes = try { call(pull, ByteArray(0).inputStream()).let { (who, request) -> may(who, request) } } catch (e: Exception) { true }
-                post(if (yes) "/go/$id" else "/wait/$id", ByteArray(0)); return
+                val asked = try { call(pull, ByteArray(0).inputStream()) } catch (e: Exception) { null }
+                val here = asked?.let { (who, request) -> have(who, request) }
+                if (here != null) post("/have/$id", sealed(asked.first, here)) else post(if (asked == null || may(asked.first, asked.second)) "/go/$id" else "/wait/$id", ByteArray(0))
+                return
             }
             post("/ack/$id", ByteArray(0))
             val answer = try {
                 val (who, request) = call(pull, pull.inputStream); devices.seen(who)
-                val response = handle(who, request)
-                Base64.getEncoder().encode(Seal(who.key).close(JSONObject().put("code", response.status).put("body", response.body).toString().toByteArray()))
+                sealed(who, handle(who, request))
             } catch (e: IOException) { log("an upload broke off: ${e.message ?: e.javaClass.simpleName}"); post("/broke/$id", ByteArray(0)); return }
             catch (e: Exception) { log("refused a request that was not from a paired device"); "refused".toByteArray() }
             for (n in 1..4) try { post("/answer/$id", answer); break } catch (e: IOException) { Thread.sleep(n * 1000L) }
         } finally { open -= pull; pull.disconnect() }
     }
 
+    private fun sealed(who: Device, r: Response): ByteArray = Base64.getEncoder().encode(Seal(who.key).close(JSONObject().put("code", r.status).put("body", r.body).toString().toByteArray()))
     private fun call(pull: HttpURLConnection, body: InputStream): Pair<Device, Request> {
         val (who, text) = devices.open(Base64.getDecoder().decode(pull.getHeaderField("X-Call").orEmpty())) ?: throw GeneralSecurityException("a stranger")
         val call = JSONObject(String(text))

@@ -22,7 +22,7 @@ fun main(args: Array<String>) {
         .put("backlog", System.getenv("BACKLOG") ?: "off").put("split", 0) }
     val api = Api(store, ::log, status, records::summary, { _, it -> File(root, "sender.log").writeText(it) }, devices::join,
         Pace({ 30.0 }, { if (File(root, "hold").exists()) "held by the test" else null }))
-    RelayClient(args[1], args[2], devices, ::log, { who, r -> api.may(who, r).also { if (!it) log("WAIT ${r.path}") } }) { who, r ->
+    RelayClient(args[1], args[2], devices, ::log, { who, r -> api.may(who, r).also { if (!it) log("WAIT ${r.path}") } }, { who, r -> api.have(who, r)?.also { log("HAVE ${r.path}") } }) { who, r ->
         if (r.method == "PUT") log("PUT ${r.path} ${r.length}")
         api.handle(who, r)
     }.start()

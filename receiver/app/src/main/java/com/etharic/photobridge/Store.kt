@@ -100,6 +100,8 @@ class Store(
     /** Nothing more is needed for this one. */
     fun has(id: String) = records.get(id)?.getString("state") in DONE
 
+    fun hasChunk(id: String, n: Int): Boolean { val item = records.get(id) ?: return false; return item.getString("state") != RECEIVING || n in 0 until chunks(item) && marker(item, n).exists() }
+
     /** Registering twice is harmless; registering different content under the same ID is refused. */
     @Synchronized fun register(item: JSONObject): JSONObject {
         val id = item.optString("id")
