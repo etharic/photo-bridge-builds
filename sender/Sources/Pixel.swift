@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-struct Answer { var code: Int, body: Data }
+struct Answer { var code: Int, body: Data, http = 0 }
 struct PixelStatus: Decodable { var accepting: Bool, reason: String?, free: Int, battery: Int, celsius: Double, warning: String?
     /// Older photos: off, trial or on; `split` (ms) is when the owner's earlier backups ended.
     var backlog: String?, split: Double?, batchHold: String?, missing: Int?
@@ -34,7 +34,7 @@ struct Pairing: Codable, Equatable {
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         if code == 401 || (code == 200 && body == Data("refused".utf8)) { return Answer(code: 401, body: Data()) }
         guard code == 200, let body, let sealed = Data(base64Encoded: body), let plain = Seal.open(sealed, secret),
-              let a = try? JSONSerialization.jsonObject(with: plain) as? [String: Any], let inner = a["code"] as? Int, let text = a["body"] as? String else { return Answer(code: 0, body: Data()) }
+              let a = try? JSONSerialization.jsonObject(with: plain) as? [String: Any], let inner = a["code"] as? Int, let text = a["body"] as? String else { return Answer(code: 0, body: Data(), http: code) }
         return Answer(code: inner, body: Data(text.utf8))
     }
 }

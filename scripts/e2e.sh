@@ -90,9 +90,18 @@ kill $SRV; rm -rf "$W/pixel"; mkdir -p "$W/pixel"; PB_BACKLOG=1; serve; P=$(grep
 xcrun simctl uninstall "$UDID" $ID; install; app; sleep 12
 [ "$(grep -c PUT "$R/server.log")" = "$P" ] || bad "older photos were sent before the Pixel allowed it"
 say "older photos wait until they are allowed"
-kill $SRV; export BACKLOG=trial; serve; app
+# The Pixel is not ready for older photos (full batch or too warm), and the iPhone goes on to another app. Longer than any retry or timeout would hide.
+kill $SRV; export BACKLOG=trial; touch "$W/pixel/hold"; serve; app
+for _ in $(seq 40); do grep -q WAIT "$R/server.log" && break; sleep 1; done
+grep -q WAIT "$R/server.log" || bad "no older photo got in line"
+xcrun simctl launch "$UDID" com.apple.Preferences >/dev/null; sleep 200; shot in-line; applog
+[ "$(grep -c PUT "$R/server.log")" = "$P" ] || bad "an older photo was sent although the Pixel was not ready"
+L=$(wc -l < "$R/app.log"); rm "$W/pixel/hold"
 for _ in $(seq 60); do check && break; sleep 2; done
-check || bad "not every older photo arrived intact"
+check || bad "older photos did not go on by themselves after waiting in line"
+applog; tail -n "+$((L + 1))" "$R/app.log" > "$R/app-while-away.log"
+grep -q "\[open\]" "$R/app-while-away.log" && bad "the app was open, so this proves nothing"
+say "older photos waited in line for 200 s, then went on by themselves with another app open"
 say "the trial's older photos arrived byte for byte"; sleep 5; shot older
 kill $SRV; export BACKLOG=on; serve; P=$(grep -c PUT "$R/server.log"); app; sleep 12; app; sleep 8; applog
 [ "$(grep -c PUT "$R/server.log")" = "$P" ] || bad "the photos of the trial were sent again"

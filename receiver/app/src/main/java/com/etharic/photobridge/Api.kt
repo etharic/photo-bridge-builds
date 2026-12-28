@@ -18,6 +18,15 @@ class Api(private val store: Store, private val log: (String) -> Unit, private v
         catch (e: java.net.SocketTimeoutException) { throw e }
         catch (e: Exception) { log("${r.method} ${r.path} failed: $e"); error(500, e.toString()) }
 
+    /** Whether an older file may come now. A yes to a new one keeps its room, so the next question already counts it. */
+    fun may(who: Device, r: Request): Boolean {
+        val item = r.headers["item"]?.let(::JSONObject) ?: return true
+        if (pace == null || who.invited || !item.optBoolean("backlog") || '.' in item.optString("id")) return true
+        val id = who.inner(item.optString("id")); if (store.has(id)) return true
+        if (store.holdReason() != null || pace.now(if (store.knows(id)) 0 else item.optLong("size")) != null) return false
+        return try { store.register(described(who, item)); true } catch (e: BadRequest) { e.status != 503 }
+    }
+
     private fun route(who: Device, r: Request, p: List<String>): Response = when {
         r.method == "POST" && p == listOf("v1", "join") -> ok(join(who, JSONObject(text(r)).optString("key")))
         who.invited -> error(403, "an invitation can only be used to join")

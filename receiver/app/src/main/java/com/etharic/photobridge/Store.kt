@@ -51,9 +51,14 @@ class Store(
 
     /** Older photos come in batches that fit: the next one waits until the last is backed up and off the phone. */
     fun batchHold(size: Long = 0): String? {
-        val here = waiting() + records.inState(RECEIVING)
-        return if (here.isNotEmpty() && size > 0 && (here.sumOf { it.getLong("size") } + size > batch() || here.size >= MOST)) "Google Photos is backing up the last batch first" else null
+        val here = waiting() + records.inState(RECEIVING).filter(::moving); val sum = here.sumOf { it.getLong("size") }
+        // A large file would never find the phone empty enough while small ones keep coming, so half empty will do.
+        val room = sum + size <= batch() || sum <= batch() / 2
+        return if (here.isNotEmpty() && size > 0 && (!room || here.size >= MOST)) "Google Photos is backing up the last batch first" else null
     }
+
+    /** A half-sent video the iPhone has left alone for a while must not keep a batch's room from the others. */
+    private fun moving(item: JSONObject) = System.currentTimeMillis() - maxOf(folder(item).lastModified(), data(item).lastModified()) < STALLED
 
     /** An older photo was turned away because the batch is full, so it is time to free space, however little is here. */
     @Volatile var full = false
@@ -70,8 +75,13 @@ class Store(
     fun waiting() = onPhone().filter { !it.optBoolean("kept") && !it.has("same") }
     private fun onPhone() = records.inState(RECEIVED).filter { at(it).exists() }
 
-    /** Google Photos has freed all it wants to. It keeps some files for reasons of its own; those no longer count towards a batch. */
-    @Synchronized fun keepRest(): Int = waiting().onEach { records.put(it.put("kept", true)) }.size
+    /**
+     * Google Photos has freed all it wants to. It keeps some files for reasons of its own; those no longer count
+     * towards a batch. Files that came within the last hour may simply be too new for it to have noticed. */
+    @Synchronized fun keepRest(age: Long = 3600_000): Int = waiting().filter { it.optLong("receivedAt") <= System.currentTimeMillis() - age }.onEach { records.put(it.put("kept", true)) }.size
+
+    /** The owner checked that these went through Free up space after all. */
+    @Synchronized fun wereFreed(from: Long, to: Long): Int = records.inState(MISSING).filter { it.optLong("goneAt") in from..to }.onEach { records.put(it.put("state", CLEARED)) }.size
 
     /** Looks which received files are gone. Only right after Google Photos freed space does that mean [CLEARED]. Returns how many are new. */
     @Synchronized fun sweep(gone: String): Int {
@@ -233,8 +243,9 @@ class Store(
         const val RECEIVING = "receiving"; const val PUBLISHING = "publishing"; const val RECEIVED = "received"
         const val CLEARED = "cleared"; const val MISSING = "missing"
         val DONE = setOf(RECEIVED, CLEARED, MISSING)
-        /** Many small files keep Google Photos as busy as a few large ones. */
-        const val MOST = 120
+        /** The number of files heats the phone more than their size: about 60 stayed below 37 C, about 100 reached 39 C. */
+        const val MOST = 80
+        const val STALLED = 10 * 60_000L
         private const val MAX_CHUNK = 1L shl 30
         private val ID = Regex("(d[0-9a-f]{8}\\.)?[A-Za-z0-9-]{1,64}"); private val SHA = Regex("[0-9a-fA-F]{64}")
         private fun safeName(name: String) = name.takeIf { it.length in 1..200 && !it.startsWith(".") && it.none { c -> c == '/' || c == '\\' || c < ' ' || c in ":*?\"<>|" } }
@@ -287,10 +298,11 @@ class Pace(private val celsius: () -> Double, private val hold: (Long) -> String
     /** Waits for room and coolness, for less time than the iPhone's own limit of three minutes. Returns why not, or null. */
     fun before(size: Long): String? {
         // Google Photos heats the phone only after the files are here, so a new file needs a cool phone; a started one may finish.
-        fun why() = hold(size) ?: if (celsius() > (if (size > 0) 36.5 else 38.5)) "The Pixel is cooling down" else null
-        if (!places.tryAcquire()) return why() ?: "The Pixel is busy"
-        try { repeat(22) { why() ?: return null; sleep(5000) } } finally { places.release() }
-        return why()
+        if (!places.tryAcquire()) return now(size) ?: "The Pixel is busy"
+        try { repeat(22) { now(size) ?: return null; sleep(5000) } } finally { places.release() }
+        return now(size)
     }
+    /** Why this one has to wait at this moment, or null. */
+    fun now(size: Long) = hold(size) ?: if (celsius() > (if (size > 0) 36.5 else 38.5)) "The Pixel is cooling down" else null
     fun after() = sleep(when (val c = celsius()) { in 0.0..35.0 -> 1000L; else -> if (c < 36) 5000 else if (c < 37) 15_000 else if (c < 38) 45_000 else 100_000 })
 }

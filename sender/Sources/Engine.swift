@@ -25,7 +25,7 @@ struct Staged: Codable {
     @Published private(set) var problem: String?
     @Published private(set) var working = false
     @Published private(set) var pairing: Pairing?
-    var backgroundCompletion: (() -> Void)?
+    var backgroundCompletion: [String: () -> Void] = [:]
 
     private let defaults = UserDefaults.standard
     private let home = URL.applicationSupportDirectory
@@ -33,7 +33,7 @@ struct Staged: Codable {
     private var logFile: URL { home.appending(path: "sender.log") }
     private var ledger: Ledger!
     private var staging = false, runAgain = false, requeueSoon = false
-    private var bodies: [Int: Data] = [:]
+    private var bodies: [ObjectIdentifier: Data] = [:]
 
     var startDate: Date {
         get { defaults.object(forKey: "startDate") as? Date ?? Calendar.current.startOfDay(for: .now) }
@@ -42,18 +42,23 @@ struct Staged: Codable {
     var stagingGB: Int { get { defaults.object(forKey: "stagingGB") as? Int ?? 4 } set { defaults.set(newValue, forKey: "stagingGB"); objectWillChange.send() } }
     var keepFreeGB: Int { get { defaults.object(forKey: "keepFreeGB") as? Int ?? 5 } set { defaults.set(newValue, forKey: "keepFreeGB"); objectWillChange.send() } }
 
-    private lazy var session: URLSession = {
-        let c = URLSessionConfiguration.background(withIdentifier: "com.etharic.photobridge.transfer")
+    private lazy var session = transfers("com.etharic.photobridge.transfer", patience: 180) // the answer to a last chunk waits while the Pixel checks the whole file
+    /// Older photos wait in line at the relay until the Pixel wants them, for hours if need be. iOS keeps an upload in progress
+    /// going without the app; one that was refused would need the app to start it again. Their own session, so that a full line never holds up today's photos.
+    private lazy var olderSession = transfers("com.etharic.photobridge.older", patience: 6 * 3600)
+    private func allTasks() async -> [URLSessionTask] { await session.allTasks + olderSession.allTasks }
+    private func transfers(_ name: String, patience: TimeInterval) -> URLSession {
+        let c = URLSessionConfiguration.background(withIdentifier: name)
         c.isDiscretionary = false
         c.sessionSendsLaunchEvents = true
         c.allowsCellularAccess = false
         c.allowsExpensiveNetworkAccess = false // not over a phone's hotspot either
-        c.timeoutIntervalForRequest = 180 // the answer to a last chunk waits while the Pixel checks the whole file
+        c.timeoutIntervalForRequest = patience
         c.timeoutIntervalForResource = 7 * 24 * 3600
         c.httpMaximumConnectionsPerHost = 3
         c.urlCache = nil
         return URLSession(configuration: c, delegate: self, delegateQueue: .main)
-    }()
+    }
     /// Short questions while the app is awake.
     private lazy var direct: URLSession = {
         let c = URLSessionConfiguration.ephemeral
@@ -76,7 +81,7 @@ struct Staged: Codable {
                 task.expirationHandler = { work.cancel(); task.setTaskCompleted(success: false) }
             }
         }
-        _ = session // reconnects to transfers iOS finished while the app was closed
+        _ = (session, olderSession) // reconnects to transfers iOS finished while the app was closed
         #if targetEnvironment(simulator)
         let test = ProcessInfo.processInfo.environment // automated test on the build server
         if let link = test["PB_PAIR"].flatMap(URL.init(string:)) { startDate = (test["PB_BACKLOG"] ?? "").isEmpty ? .distantPast : .now; pair(link) }
@@ -240,7 +245,10 @@ struct Staged: Codable {
     /// Hands iOS every staged chunk it is not already sending. Safe to call at any time.
     private func requeue() async {
         var running = Set<String>()
-        for t in await session.allTasks where t.state != .completed && t.state != .canceling {
+        let older = Set(stagedFiles().filter { $0.backlog == true }.map(\.id)), old = await session.allTasks
+        for t in await allTasks() where t.state != .completed && t.state != .canceling {
+            // Queued by a version before 0.4.6, so it would be refused instead of waiting in line.
+            if old.contains(t), let id = t.taskDescription?.split(separator: "/").first, older.contains(String(id)) { t.cancel(); continue }
             // The Pixel is back: do not sit out the rest of a retry delay.
             if status?.accepting == true, let begin = t.earliestBeginDate, begin > .now { t.cancel() } else if let key = t.taskDescription { running.insert(key) }
         }
@@ -256,9 +264,10 @@ struct Staged: Codable {
         guard let pairing else { return }
         var about: [String: Any] = ["id": item.id, "name": item.name, "group": item.group, "size": item.size, "created": item.created, "chunkSize": item.chunkSize, "sha256": item.sha256]
         if item.backlog == true { about["backlog"] = true }
-        let r = pairing.request("PUT", "/v1/items/\(item.id)/chunks/\(n)", headers: ["item": String(decoding: try! JSONSerialization.data(withJSONObject: about), as: UTF8.self), "sha256": item.chunkHashes[n]],
+        var r = pairing.request("PUT", "/v1/items/\(item.id)/chunks/\(n)", headers: ["item": String(decoding: try! JSONSerialization.data(withJSONObject: about), as: UTF8.self), "sha256": item.chunkHashes[n]],
                                 length: min(item.chunkSize, item.size - n * item.chunkSize))
-        let task = session.uploadTask(with: r, fromFile: folder.appending(path: "\(item.id)/\(n)"))
+        if item.backlog == true { r.setValue("1", forHTTPHeaderField: "X-Wait") }
+        let task = (item.backlog == true ? olderSession : session).uploadTask(with: r, fromFile: folder.appending(path: "\(item.id)/\(n)"))
         task.taskDescription = "\(item.id)/\(n)"
         task.priority = item.backlog == true ? URLSessionTask.lowPriority : URLSessionTask.highPriority // today's photos overtake a long queue
         if delay > 0 { task.earliestBeginDate = Date(timeIntervalSinceNow: delay) }
@@ -283,7 +292,7 @@ struct Staged: Codable {
             submit(item, n, delay: 900)
         case 0:
             if (error as? URLError)?.code == .cancelled { requeueLater(); return } // also what happens after the app is swiped away
-            log("\(item.name) part \(n + 1): \(error?.localizedDescription ?? "the Pixel did not answer")")
+            log("\(item.name) part \(n + 1): \(error?.localizedDescription ?? "the Pixel did not answer (\(got.http))")")
             reachable = false
             submit(item, n, delay: 120)
         default:
@@ -315,8 +324,8 @@ struct Staged: Codable {
         requeueSoon = true
         Task { try? await Task.sleep(for: .seconds(2)); requeueSoon = false; await requeue() }
     }
-    private func cancel(_ id: String) async { for t in await session.allTasks where t.taskDescription?.hasPrefix(id + "/") == true { t.cancel() } }
-    private func cancelAll() async { for t in await session.allTasks { t.cancel() } }
+    private func cancel(_ id: String) async { for t in await allTasks() where t.taskDescription?.hasPrefix(id + "/") == true { t.cancel() } }
+    private func cancelAll() async { for t in await allTasks() { t.cancel() } }
 
     // MARK: Pixel
 
@@ -452,17 +461,18 @@ struct Staged: Codable {
 // The delegate queue of both sessions is the main queue.
 extension Engine: URLSessionDataDelegate {
     nonisolated func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        MainActor.assumeIsolated { bodies[dataTask.taskIdentifier, default: Data()].append(data) }
+        MainActor.assumeIsolated { bodies[ObjectIdentifier(dataTask), default: Data()].append(data) }
     }
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let key = task.taskDescription else { return }
-        let response = task.response, id = task.taskIdentifier
+        let response = task.response, id = ObjectIdentifier(task)
         MainActor.assumeIsolated {
             let body = bodies.removeValue(forKey: id)
             finished(key, error == nil ? pairing?.answer(response, body) ?? Answer(code: 0, body: Data()) : Answer(code: 0, body: Data()), error: error)
         }
     }
     nonisolated func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-        MainActor.assumeIsolated { backgroundCompletion?(); backgroundCompletion = nil }
+        let name = session.configuration.identifier ?? ""
+        MainActor.assumeIsolated { backgroundCompletion.removeValue(forKey: name)?() }
     }
 }

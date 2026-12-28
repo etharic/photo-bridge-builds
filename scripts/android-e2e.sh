@@ -84,5 +84,5 @@ say "the video continued and arrived bit for bit"
 n=$(grep -c "PUT " "$R/server.log"); for _ in 1 2 3; do job; sleep 4; done
 [ "$(grep -c "PUT " "$R/server.log")" = "$n" ] || bad "something was sent twice"
 [ "$(ls "$W/pixel/Pictures/P3" | wc -l)" = 3 ] || bad "other files than the camera's were sent: $(ls "$W/pixel/Pictures/P3")"
-adb shell am start -W -n $PK/.MainActivity >/dev/null; sleep 3; adb exec-out screencap -p > "$R/3-done.png"
+adb shell input keyevent KEYCODE_WAKEUP; adb shell wm dismiss-keyguard; adb shell am start -W -n $PK/.MainActivity >/dev/null; sleep 3; adb exec-out screencap -p > "$R/3-done.png"
 say "PASSED on Android $(adb shell getprop ro.build.version.release)"
