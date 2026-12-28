@@ -74,7 +74,10 @@ adb shell ping -c 1 -W 5 10.0.2.2 >/dev/null 2>&1 && say "mobile data worked mea
 for _ in 1 2 3 4; do job; sleep 5; done
 [ "$(grep -c "PUT " "$R/server.log")" = "$at" ] || bad "something was sent on mobile data"
 say "Wi-Fi went off in the middle of a video: nothing more was sent"
-adb shell svc wifi enable
+# With its screen off, the emulated phone does not look for its Wi-Fi again, so it is woken until it has it.
+adb shell svc wifi enable; adb shell input keyevent KEYCODE_WAKEUP
+wifi() { adb shell cmd wifi connect-network AndroidWifi open >/dev/null 2>&1 || true; adb shell cmd wifi status 2>/dev/null | grep -q "Wifi is connected"; }
+wait_for "the emulated Wi-Fi did not come back" 60 wifi; adb shell input keyevent KEYCODE_SLEEP; say "Wi-Fi is back, the screen is off again"
 wait_for "the video did not finish after the Wi-Fi came back" 150 sent BIG_1.mp4
 say "the video continued and arrived bit for bit"
 
