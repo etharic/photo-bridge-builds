@@ -8,7 +8,7 @@ say() { echo "== $*" | tee -a "$R/result.txt"; }
 if [ "$1" = build ]; then
   curl -sfL -o "$W/json.jar" https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar
   command -v kotlinc >/dev/null || { curl -sfL -o "$W/k.zip" https://github.com/JetBrains/kotlin/releases/download/v2.2.0/kotlin-compiler-2.2.0.zip; unzip -q "$W/k.zip" -d "$W"; PATH=$W/kotlinc/bin:$PATH; }
-  kotlinc -nowarn -cp "$W/json.jar" $SRC/main/java/com/etharic/photobridge/{Relay,Store,Api,Devices}.kt receiver/shared/com/etharic/photobridge/Seal.kt $SRC/test/java/com/etharic/photobridge/MapRecords.kt tools/DevServer.kt -include-runtime -d "$W/server.jar" & K=$!
+  kotlinc -nowarn -cp "$W/json.jar" $SRC/main/java/com/etharic/photobridge/{Relay,Store,Shelf,Api,Devices}.kt receiver/shared/com/etharic/photobridge/Seal.kt $SRC/test/java/com/etharic/photobridge/MapRecords.kt tools/DevServer.kt -include-runtime -d "$W/server.jar" & K=$!
   (cd receiver && bash gradlew --console=plain -q :phone:assembleDebug); wait $K
   pip install -q pillow piexif
   python3 - "$W/media" <<'P'

@@ -11,7 +11,7 @@ bad() { say "FAILED: $*"; exit 1; }
 
 command -v kotlinc >/dev/null || brew install -q kotlin >/dev/null
 curl -sfL -o "$W/json.jar" https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar
-kotlinc -nowarn -cp "$W/json.jar" $SRC/main/java/com/etharic/photobridge/{Relay,Store,Api,Devices}.kt receiver/shared/com/etharic/photobridge/Seal.kt $SRC/test/java/com/etharic/photobridge/MapRecords.kt tools/DevServer.kt -include-runtime -d "$W/server.jar" &
+kotlinc -nowarn -cp "$W/json.jar" $SRC/main/java/com/etharic/photobridge/{Relay,Store,Shelf,Api,Devices}.kt receiver/shared/com/etharic/photobridge/Seal.kt $SRC/test/java/com/etharic/photobridge/MapRecords.kt tools/DevServer.kt -include-runtime -d "$W/server.jar" &
 KC=$!
 UDID=$(xcrun simctl list devices available -j | python3 -c "
 import sys,json
