@@ -21,6 +21,8 @@ class MainActivity : Activity() {
     private lateinit var now: Button
     private lateinit var failed: Button
     private var asked = false
+    /** How opening the invitation went. It stays on the page until it works. */
+    private var joining: String? = null
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
@@ -42,10 +44,10 @@ class MainActivity : Activity() {
 
     private fun invited(i: Intent) {
         val link = i.data ?: return
-        title.text = "Connecting"
+        joining = "Connecting"; draw()
         Thread {
             val wrong = phone.join(link, getSystemService(ConnectivityManager::class.java).activeNetwork)
-            handler.post { if (wrong != null) AlertDialog.Builder(this).setMessage(wrong).setPositiveButton("OK", null).show(); draw() }
+            handler.post { joining = wrong; draw() }
         }.start()
     }
 
@@ -77,7 +79,7 @@ class MainActivity : Activity() {
             else -> "All done"
         }
         facts.text = when {
-            !phone.paired -> "Tap the Photo Bridge link you were sent."
+            !phone.paired -> joining ?: "Tap the Photo Bridge link you were sent."
             step != null -> "Tap the button below and choose Allow."
             else -> listOfNotNull("Photos are sent by themselves while this phone charges on Wi-Fi.",
                 "Sent to the Pixel: ${phone.ledger.count("state='received'")}", "New ones waiting: ${phone.ledger.count("state='found' AND backlog=0")}", "Older ones waiting: ${phone.ledger.count("state='found' AND backlog=1")}",

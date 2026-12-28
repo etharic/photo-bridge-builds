@@ -29,7 +29,7 @@ finish() { c=$?; adb logcat -d > "$R/logcat.txt" 2>/dev/null || true; adb exec-o
 trap finish EXIT
 bad() { say "FAILED: $*"; exit 1; }
 wait_for() { local what=$1 n=$2; shift 2; for _ in $(seq "$n"); do "$@" && return; sleep 1; done; bad "$what"; }
-have() { [ "$(cd "$W/pixel/Camera" 2>/dev/null && sha256sum -- * 2>/dev/null | cut -d' ' -f1 | grep -c "$(sha256sum "$W/media/$1" | cut -d' ' -f1)")" = 1 ]; }
+have() { [ "$(cd "$W/pixel/Pictures/P3" 2>/dev/null && sha256sum -- * 2>/dev/null | cut -d' ' -f1 | grep -c "$(sha256sum "$W/media/$1" | cut -d' ' -f1)")" = 1 ]; }
 give() { adb push "$W/media/$1" "$2/$1" >/dev/null; adb shell content call --uri content://media --method scan_volume --arg external_primary >/dev/null 2>&1 || true; }
 indexed() { adb shell content query --uri content://media/external/file --projection _display_name | grep -q "$1"; }
 job() { adb shell cmd jobscheduler run $PK 1 >> "$R/jobs-run.txt" 2>&1 || true; } # without -f: Android checks the charger and the Wi-Fi itself
@@ -41,18 +41,22 @@ wait_for "the relay did not start" 90 curl -s -o /dev/null http://127.0.0.1:8787
 SECRET=$(python3 -c "import secrets;print(secrets.token_hex(32))")
 INVITE=P3 BACKLOG=on java -cp "$W/server.jar:$W/json.jar" com.etharic.photobridge.DevServerKt "$W/pixel" http://127.0.0.1:8787 test-key "$SECRET" >> "$R/server.log" 2>&1 &
 wait_for "the receiver did not start" 20 test -s "$W/pixel/invite"
-LINK="photobridge://join?u=http://10.0.2.2:8787\&r=test-key\&k=$(cat "$W/pixel/invite")"
+LINK="photobridge://join?u=http://10.0.2.2:8787&r=test-key&k=$(cat "$W/pixel/invite")"
 
 adb shell svc wifi enable; adb shell svc data enable; adb shell dumpsys battery set ac 1; adb shell mkdir -p $CAM /sdcard/DCIM/Screenshots
 give OLD_1.jpg $CAM; give SCREENSHOT.jpg /sdcard/DCIM/Screenshots; give DOWNLOAD.jpg /sdcard/Download
 wait_for "the phone did not index its photos" 60 indexed OLD_1.jpg
 adb install -r receiver/phone/build/outputs/apk/debug/phone-debug.apk >/dev/null
-adb shell am start -W -a android.intent.action.VIEW -d "'$LINK'" $PK >/dev/null; sleep 6
+adb shell settings put global hide_error_dialogs 1
+adb shell am start -W -a android.intent.action.VIEW -d "'$LINK'" $PK >/dev/null
+joined() { adb exec-out run-as $PK cat files/phone.log 2>/dev/null | grep -q "joined as"; }
+wait_for "the invitation was not accepted" 40 joined; sleep 2
 adb exec-out screencap -p > "$R/1-permission.png"
 for p in READ_EXTERNAL_STORAGE READ_MEDIA_IMAGES READ_MEDIA_VIDEO ACCESS_MEDIA_LOCATION; do adb shell pm grant $PK android.permission.$p 2>/dev/null || true; done
 adb shell dumpsys deviceidle whitelist +$PK >/dev/null; sleep 4
 adb exec-out screencap -p > "$R/2-ready.png"
-adb shell dumpsys jobscheduler $PK | grep -q "$PK" || bad "nothing was scheduled"
+scheduled() { adb shell dumpsys jobscheduler $PK | grep -q "JOB #.*$PK"; }
+wait_for "nothing was scheduled" 20 scheduled
 adb shell input keyevent KEYCODE_HOME; adb shell input keyevent KEYCODE_SLEEP
 say "joined with a one-time invitation; the app is closed and the screen is off"
 
@@ -76,6 +80,6 @@ say "the video continued and arrived bit for bit"
 
 n=$(grep -c "PUT " "$R/server.log"); for _ in 1 2 3; do job; sleep 4; done
 [ "$(grep -c "PUT " "$R/server.log")" = "$n" ] || bad "something was sent twice"
-[ "$(ls "$W/pixel/Camera" | wc -l)" = 3 ] || bad "other files than the camera's were sent: $(ls "$W/pixel/Camera")"
+[ "$(ls "$W/pixel/Pictures/P3" | wc -l)" = 3 ] || bad "other files than the camera's were sent: $(ls "$W/pixel/Pictures/P3")"
 adb shell am start -W -n $PK/.MainActivity >/dev/null; sleep 3; adb exec-out screencap -p > "$R/3-done.png"
 say "PASSED on Android $(adb shell getprop ro.build.version.release)"
