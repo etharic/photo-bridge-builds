@@ -266,7 +266,7 @@ struct Staged: Codable {
         if item.backlog == true { about["backlog"] = true }
         var r = pairing.request("PUT", "/v1/items/\(item.id)/chunks/\(n)", headers: ["item": String(decoding: try! JSONSerialization.data(withJSONObject: about), as: UTF8.self), "sha256": item.chunkHashes[n]],
                                 length: min(item.chunkSize, item.size - n * item.chunkSize))
-        if item.backlog == true { r.setValue("1", forHTTPHeaderField: "X-Wait") }
+        if item.backlog == true { r.setValue(digest("\(item.id)/\(n)"), forHTTPHeaderField: "X-Wait") }
         let task = (item.backlog == true ? olderSession : session).uploadTask(with: r, fromFile: folder.appending(path: "\(item.id)/\(n)"))
         task.taskDescription = "\(item.id)/\(n)"
         task.priority = item.backlog == true ? URLSessionTask.lowPriority : URLSessionTask.highPriority // today's photos overtake a long queue

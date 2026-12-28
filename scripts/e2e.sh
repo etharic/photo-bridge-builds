@@ -100,6 +100,8 @@ L=$(wc -l < "$R/app.log"); rm "$W/pixel/hold"
 for _ in $(seq 60); do check && break; sleep 2; done
 check || bad "older photos did not go on by themselves after waiting in line"
 applog; tail -n "+$((L + 1))" "$R/app.log" > "$R/app-while-away.log"
+PARTS=$(grep PUT "$R/server.log" | tail -n "+$((P + 1))" | awk '{print $3}'); TWICE=$(($(echo "$PARTS" | wc -l) - $(echo "$PARTS" | sort -u | wc -l)))
+[ $TWICE -le 3 ] || bad "$TWICE parts were sent more than once after waiting"
 grep -q "\[open\]" "$R/app-while-away.log" && bad "the app was open, so this proves nothing"
 say "older photos waited in line for 200 s, then went on by themselves with another app open"
 say "the trial's older photos arrived byte for byte"; sleep 5; shot older

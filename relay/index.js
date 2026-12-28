@@ -29,11 +29,12 @@ export class Bridge extends DurableObject {
   active = 0;
   moving = 0;
   choices = new Map();
+  under = new Map(); // older files on their way, by name
 
   async fetch(request) {
     const { pathname } = new URL(request.url);
     if (pathname === "/pull") return this.pull(request.headers.get("X-Session") ?? "", request.headers.get("X-Older") === "1");
-    if (pathname === "/send") return request.headers.get("X-Wait") === "1" && this.older ? this.wait(request) : this.send(request);
+    if (pathname === "/send") return request.headers.get("X-Wait") && this.older ? this.wait(request) : this.send(request);
     if (pathname.startsWith("/go/")) { this.choices.get(pathname.slice(4))?.(true); return new Response("ok"); }
     if (pathname.startsWith("/wait/")) { this.choices.get(pathname.slice(6))?.(false); return new Response("ok"); }
     if (pathname.startsWith("/answer/")) {
@@ -72,7 +73,10 @@ export class Bridge extends DurableObject {
 
   wait(request) {
     return new Promise((resolve) => {
-      const call = { request, resolve };
+      // iOS gives up on a silent upload after about a minute and starts it again; the new one takes the old one's place.
+      const name = request.headers.get("X-Wait"), call = { request, resolve, name };
+      this.line = this.line.filter((c) => c.name !== name || c.resolve(new Response("replaced", { status: 499 })));
+      this.under.get(name)?.(new Response("replaced", { status: 499 }));
       this.line.push(call);
       this.move();
     });
@@ -90,7 +94,7 @@ export class Bridge extends DurableObject {
         const may = await this.may(call.request).catch(() => false);
         if (may) {
           no = 0; this.active++;
-          this.send(call.request).catch(() => new Response("the upload broke off", { status: 504 })).then(call.resolve).finally(() => { this.active--; this.move(); });
+          Promise.race([new Promise((drop) => this.under.set(call.name, drop)), this.send(call.request)]).catch(() => new Response("the upload broke off", { status: 504 })).then(call.resolve).finally(() => { this.active--; if (this.under.get(call.name)) this.under.delete(call.name); this.move(); });
         } else {
           this.line.push(call);
           if (++no >= Math.min(ACTIVE, this.line.length)) { no = 0; await new Promise((r) => setTimeout(r, AGAIN)); }
