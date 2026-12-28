@@ -1,0 +1,43 @@
+name: PhotoBridge
+options:
+  bundleIdPrefix: com.etharic
+  deploymentTarget: { iOS: "18.0" }
+settings:
+  base:
+    SWIFT_VERSION: 5.10
+    MARKETING_VERSION: 0.4.4
+    CURRENT_PROJECT_VERSION: 1
+targets:
+  PhotoBridge:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Photo Bridge
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleURLTypes: [{ CFBundleURLName: Pairing, CFBundleURLSchemes: [photobridge] }]
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSPhotoLibraryUsageDescription: Photo Bridge reads your photos and videos to send the originals to your Pixel. It never changes or deletes them.
+        BGTaskSchedulerPermittedIdentifiers: [com.etharic.photobridge.process]
+        UIBackgroundModes: [processing]
+        # Only for the automated test, whose relay runs on the build Mac itself. The real relay is ordinary HTTPS.
+        NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.etharic.photobridge
+        TARGETED_DEVICE_FAMILY: 1
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  PhotoBridgeUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies: [{ target: PhotoBridge }]
+    settings: { base: { PRODUCT_BUNDLE_IDENTIFIER: com.etharic.photobridge.uitests, GENERATE_INFOPLIST_FILE: YES } }
+schemes:
+  PhotoBridge:
+    build: { targets: { PhotoBridge: all, PhotoBridgeUITests: [test] } }
+    test: { targets: [PhotoBridgeUITests] }

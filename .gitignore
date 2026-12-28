@@ -1,0 +1,15 @@
+build/
+.gradle/
+local.properties
+*.ipa
+*.apk
+*.keystore
+*.jks
+sender/*.xcodeproj
+sender/Info.plist
+.idea/
+.kotlin/
+source/public/
+source/.wrangler/
+relay/.dev.vars
+relay/.wrangler/

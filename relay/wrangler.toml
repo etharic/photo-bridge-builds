@@ -1,0 +1,14 @@
+# Photo Bridge's own relay. Separate from every other app on this account.
+name = "relay-test"
+main = "index.js"
+compatibility_date = "2026-09-17"
+workers_dev = true
+preview_urls = false
+
+[[durable_objects.bindings]]
+name = "BRIDGE"
+class_name = "Bridge"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Bridge"]

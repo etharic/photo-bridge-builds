@@ -1,0 +1,69 @@
+name: Build
+# Started by hand only. No secrets are used or needed.
+on:
+  workflow_dispatch:
+    inputs:
+      iphone: { description: Build and test the iPhone app, type: boolean, default: true }
+      android: { description: Test the Android app on emulated phones, type: boolean, default: true }
+permissions: { contents: read }
+jobs:
+  iphone:
+    if: inputs.iphone
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Newest Xcode
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -1)"; xcodebuild -version
+      - name: Build unsigned app
+        run: |
+          set -o pipefail
+          command -v xcodegen >/dev/null || brew install xcodegen
+          cd sender && xcodegen generate
+          xcodebuild -project PhotoBridge.xcodeproj -scheme PhotoBridge -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath ../derived CURRENT_PROJECT_VERSION=$((100 + GITHUB_RUN_NUMBER)) \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' build 2>&1 | tee ../xcodebuild.log | grep -E '(error:|warning: .*Sources|BUILD )'
+      - name: Package IPA
+        run: |
+          APP=derived/Build/Products/Release-iphoneos/PhotoBridge.app
+          test -d "$APP/Metadata.appintents" || { echo "the Back up now action is missing"; exit 1; }
+          mkdir -p out/Payload && cp -R "$APP" out/Payload/ && cd out && zip -qry PhotoBridge.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with: { name: iphone, path: out/PhotoBridge.ipa, retention-days: 3 }
+      - name: End-to-end test in the simulator
+        run: bash scripts/e2e.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: e2e, path: e2e/report, retention-days: 3 }
+  android:
+    if: inputs.android
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy: { fail-fast: false, matrix: { api: [31, 34] } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - name: Let the emulator use the processor directly
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm; sleep 2; ls -l /dev/kvm; df -h / | tail -1; free -g | head -2
+      - name: Build
+        run: bash scripts/android-e2e.sh build
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: "${{ matrix.api }}"
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          cores: 3
+          ram-size: 3072M
+          disk-size: 6G
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none -verbose
+          script: bash scripts/android-e2e.sh test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "android-${{ matrix.api }}", path: e2e/report, retention-days: 3 }
