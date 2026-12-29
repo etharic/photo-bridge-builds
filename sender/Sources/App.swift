@@ -111,33 +111,14 @@ struct FamilyStatus: View {
 struct FamilyScreen: View {
     @EnvironmentObject private var engine: Engine
     @State private var all: [Engine.Relative]?
-    @State private var failed = false, name = "", person = "P2", link: URL?, leaving: Engine.Relative?
+    @State private var failed = false
+    @State private var name = ""
+    @State private var person = "P2"
+    @State private var link: URL?
+    @State private var leaving: Engine.Relative?
 
     var body: some View {
-        List {
-            if let all {
-                Section {
-                    if all.isEmpty { Text("No other phones yet") }
-                    ForEach(all) { r in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("\(r.name) (\(r.person))").font(.headline)
-                            if !r.joined { Text("Invited, not connected yet") } else {
-                                Text("Last contact \(Date(timeIntervalSince1970: r.seen / 1000), format: .relative(presentation: .named))")
-                                Text("\(r.arrived) arrived, \(r.waiting) waiting, \(r.failed) failed")
-                            }
-                            if !r.problem.isEmpty { Label(r.problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
-                        }
-                        .swipeActions { Button("Remove") { leaving = r }.tint(.red) }
-                    }
-                }
-            } else if failed { Text("The Pixel did not answer. Pull down to try again.") } else { ProgressView() }
-            Section {
-                TextField("Name, such as Anna's iPhone", text: $name)
-                Picker("Person", selection: $person) { ForEach(["P1", "P2", "P3"], id: \.self) { Text($0) } }
-                if let link { ShareLink("Send the invitation", item: link) }
-                else { Button("Make an invitation") { Task { link = await engine.invite(name.trimmingCharacters(in: .whitespaces), person); failed = link == nil; await load() } }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty) }
-            } header: { Text("Add a phone") } footer: { Text("The invitation works once and runs out after a day. Send it only to the person it is for.") }
-        }
+        List { phones; adding }
         .navigationTitle("Family")
         .onChange(of: name) { link = nil }.onChange(of: person) { link = nil }
         .task { await load() }.refreshable { await load() }
@@ -145,6 +126,33 @@ struct FamilyScreen: View {
             Button("Remove", role: .destructive) { Task { await engine.removeRelative(r.id); await load() } }
         } message: { _ in Text("It can no longer send anything. What it sent stays in Google Photos.") }
     }
+    @ViewBuilder private var phones: some View {
+        if let all {
+            Section {
+                if all.isEmpty { Text("No other phones yet") }
+                ForEach(all) { r in row(r).swipeActions { Button("Remove") { leaving = r }.tint(.red) } }
+            }
+        } else if failed { Text("The Pixel did not answer. Pull down to try again.") } else { ProgressView() }
+    }
+    private func row(_ r: Engine.Relative) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("\(r.name) (\(r.person))").font(.headline)
+            if r.joined {
+                Text("Last contact \(Date(timeIntervalSince1970: r.seen / 1000), format: .relative(presentation: .named))")
+                Text("\(r.arrived) arrived, \(r.waiting) waiting, \(r.failed) failed")
+            } else { Text("Invited, not connected yet") }
+            if !r.problem.isEmpty { Label(r.problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+        }
+    }
+    private var trimmed: String { name.trimmingCharacters(in: .whitespaces) }
+    private var adding: some View {
+        Section {
+            TextField("Name, such as Anna's iPhone", text: $name)
+            Picker("Person", selection: $person) { ForEach(["P1", "P2", "P3"], id: \.self) { Text($0) } }
+            if let link { ShareLink("Send the invitation", item: link) } else { Button("Make an invitation") { Task { await invite() } }.disabled(trimmed.isEmpty) }
+        } header: { Text("Add a phone") } footer: { Text("The invitation works once and runs out after a day. Send it only to the person it is for.") }
+    }
+    private func invite() async { link = await engine.invite(trimmed, person); failed = link == nil; await load() }
     private func load() async { let now = await engine.relatives(); if let now { all = now }; failed = now == nil && all == nil }
 }
 
