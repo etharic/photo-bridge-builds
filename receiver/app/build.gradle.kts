@@ -9,8 +9,8 @@ android {
         applicationId = "com.etharic.photobridge"
         minSdk = 29
         targetSdk = 29 // Android 10 with requestLegacyExternalStorage: plain file moves into DCIM/Camera
-        versionCode = 16
-        versionName = "0.4.11"
+        versionCode = 19
+        versionName = "0.5.1"
     }
     // One permanent key, kept outside the repo; without it Android refuses updates and the received record would be lost.
     val key = Properties().apply { rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) } }
