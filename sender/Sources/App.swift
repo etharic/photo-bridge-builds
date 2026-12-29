@@ -31,7 +31,11 @@ struct MainScreen: View {
         NavigationStack {
             List {
                 if engine.pairing == nil {
-                    Section("Pair with your Pixel") { Text("Open Photo Bridge on the Pixel, then scan the code on its screen with this iPhone's Camera app.") }
+                    if let problem = engine.problem, problem != "Not paired with the Pixel yet." { Section { Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) } }
+                    if engine.joining { Section { HStack { Text("Connecting"); Spacer(); ProgressView() } } }
+                    Section("Connect") { Text("Open the invitation you were sent. If this is the owner's iPhone, scan the code on the Pixel with the Camera app instead.") }
+                } else if engine.pairing?.family == true {
+                    FamilyStatus()
                 } else {
                     if let problem = engine.problem { Section { Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) } }
                     Section {
@@ -56,7 +60,7 @@ struct MainScreen: View {
                 }
             }
             .navigationTitle("Photo Bridge")
-            .toolbar { NavigationLink { SettingsScreen() } label: { Label("Settings", systemImage: "gearshape") } }
+            .toolbar { if engine.pairing?.family != true { NavigationLink { SettingsScreen() } label: { Label("Settings", systemImage: "gearshape") } } }
             .refreshable { await engine.run("pulled to refresh") }
         }
     }
@@ -68,6 +72,80 @@ struct MainScreen: View {
         case true?: engine.status.map { $0.accepting ? "Ready to receive" : "Paused. \($0.reason ?? "")" } ?? "Connected"
         }
     }
+}
+
+/// All that a phone of the family shows: whether everything is set up, and that nothing needs doing.
+struct FamilyStatus: View {
+    @EnvironmentObject private var engine: Engine
+    private var checks: [(String, Bool, String)] {
+        [("Connected to the Pixel", engine.reachable == true || engine.lastReceived != nil, "Needs Wi-Fi"),
+         ("May see all photos", engine.photosAllowed, "Settings > Apps > Photo Bridge > Photos > Full Access"),
+         ("May work in the background", UIApplication.shared.backgroundRefreshStatus == .available, "Settings > General > Background App Refresh"),
+         ("Starts with the charger", engine.automated, "Set up the charger step in Shortcuts, then connect the charger"),
+         ("First photo has arrived", engine.lastReceived != nil, engine.waiting + engine.older > 0 ? "On its way" : "Take a photo")]
+    }
+    var body: some View {
+        let done = checks.allSatisfy(\.1)
+        Section {
+            Label(done ? "All done" : "Almost ready", systemImage: done ? "checkmark.circle.fill" : "circle.dotted").font(.title2.bold()).foregroundStyle(done ? .green : .primary)
+            Text(done ? "Your photos are sent by themselves while the iPhone charges on Wi-Fi. You can close this app." : "Go through the steps below.")
+        }
+        Section {
+            ForEach(checks, id: \.0) { name, ok, hint in
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(name, systemImage: ok ? "checkmark.circle.fill" : "circle").foregroundStyle(ok ? .green : .primary)
+                    if !ok { Text(hint).font(.subheadline).foregroundStyle(.secondary) }
+                }
+            }
+        }
+        if let problem = engine.problem { Section { Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) } }
+        Section {
+            LabeledContent("Last photo sent") { if let date = engine.lastReceived { Text(date, format: .relative(presentation: .named)) } else { Text("None yet") } }
+            LabeledContent("Still to send", value: engine.waiting + engine.older, format: .number)
+        } footer: { Text("Sent photos go on to Google Photos from the Pixel. Nothing is ever deleted from this iPhone.") }
+        Section { Button { Task { await engine.run("Back up now") } } label: { HStack { Text("Send now"); Spacer(); if engine.working { ProgressView() } } }.disabled(engine.working) }
+    }
+}
+
+/// The owner's overview of everyone's phones, and the way to add one.
+struct FamilyScreen: View {
+    @EnvironmentObject private var engine: Engine
+    @State private var all: [Engine.Relative]?
+    @State private var failed = false, name = "", person = "P2", link: URL?, leaving: Engine.Relative?
+
+    var body: some View {
+        List {
+            if let all {
+                Section {
+                    if all.isEmpty { Text("No other phones yet") }
+                    ForEach(all) { r in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("\(r.name) (\(r.person))").font(.headline)
+                            if !r.joined { Text("Invited, not connected yet") } else {
+                                Text("Last contact \(Date(timeIntervalSince1970: r.seen / 1000), format: .relative(presentation: .named))")
+                                Text("\(r.arrived) arrived, \(r.waiting) waiting, \(r.failed) failed")
+                            }
+                            if !r.problem.isEmpty { Label(r.problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+                        }
+                        .swipeActions { Button("Remove") { leaving = r }.tint(.red) }
+                    }
+                }
+            } else if failed { Text("The Pixel did not answer. Pull down to try again.") } else { ProgressView() }
+            Section {
+                TextField("Name, such as Anna's iPhone", text: $name)
+                Picker("Person", selection: $person) { ForEach(["P1", "P2", "P3"], id: \.self) { Text($0) } }
+                if let link { ShareLink("Send the invitation", item: link) }
+                else { Button("Make an invitation") { Task { link = await engine.invite(name.trimmingCharacters(in: .whitespaces), person); failed = link == nil; await load() } }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty) }
+            } header: { Text("Add a phone") } footer: { Text("The invitation works once and runs out after a day. Send it only to the person it is for.") }
+        }
+        .navigationTitle("Family")
+        .onChange(of: name) { link = nil }.onChange(of: person) { link = nil }
+        .task { await load() }.refreshable { await load() }
+        .confirmationDialog("Remove \(leaving?.name ?? "")?", isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }), titleVisibility: .visible, presenting: leaving) { r in
+            Button("Remove", role: .destructive) { Task { await engine.removeRelative(r.id); await load() } }
+        } message: { _ in Text("It can no longer send anything. What it sent stays in Google Photos.") }
+    }
+    private func load() async { let now = await engine.relatives(); if let now { all = now }; failed = now == nil && all == nil }
 }
 
 struct FailedScreen: View {
@@ -99,6 +177,7 @@ struct SettingsScreen: View {
                 Stepper("Prepare up to \(engine.stagingGB) GB", value: Binding(get: { engine.stagingGB }, set: { engine.stagingGB = $0 }), in: 1...20)
                 Stepper("Always keep \(engine.keepFreeGB) GB free", value: Binding(get: { engine.keepFreeGB }, set: { engine.keepFreeGB = $0 }), in: 2...50)
             }
+            if engine.pairing != nil { Section { NavigationLink("Family") { FamilyScreen() } } }
             Section { LabeledContent("Paired", value: engine.pairing == nil ? "No" : "Yes") } header: { Text("Pixel") } footer: { Text("To pair again, scan the code on the Pixel with the Camera app.") }
             Section { NavigationLink("Log") { ScrollView { Text(engine.readLog()).font(.caption2.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding() }.navigationTitle("Log") } }
         }

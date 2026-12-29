@@ -54,6 +54,7 @@ class BackupJob : JobService() {
             }
             phone.log("sent $sent, ${phone.ledger.count("state='found' AND backlog=0")} new and ${phone.ledger.count("state='found' AND backlog=1")} older ones left" + if (stopped.get()) ", stopped by Android" else "")
         }
+        if (!stopped.get()) pixel.ask("POST", "/v1/health", org.json.JSONObject().put("waiting", phone.ledger.count("state='found'")).put("failed", phone.ledger.count("state='failed'")).put("problem", phone.problem ?: "").toString().toByteArray())
         if (!stopped.get()) pixel.ask("POST", "/v1/log", ("${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}, problem: ${phone.problem}\n" + phone.ledger.failed().joinToString("\n") + "\n" + phone.readLog()).takeLast(200_000).toByteArray())
     }
 

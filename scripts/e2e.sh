@@ -106,4 +106,24 @@ kill $SRV; export BACKLOG=on; serve; P=$(grep -c PUT "$R/server.log"); app; slee
 [ "$(grep -c PUT "$R/server.log")" = "$P" ] || bad "the photos of the trial were sent again"
 [ "$(grep -c "every older photo is listed" "$R/app.log")" = 1 ] || bad "the end of the older photos was not remembered"
 say "after the trial, nothing was sent twice"
+# The phone of someone in the family joins with a one-time invitation; a second one with the same photos sends none of them.
+kill $SRV; rm -rf "$W/pixel"; mkdir -p "$W/pixel"; export BACKLOG=off INVITE=P2; PB_BACKLOG=; serve
+join() { echo "photobridge://join?u=http://127.0.0.1:8787&r=test-key&k=$(cat "$W/pixel/$1")"; }
+link() { join "$INV"; }
+INV=invite; xcrun simctl uninstall "$UDID" $ID; install; app; sleep 5; applog
+grep -q "\] paired" "$R/app.log" || bad "the invitation was not accepted"
+fam() { python3 - "$W/media" "$W/pixel/Pictures/P2" <<'P'
+import sys,os,hashlib
+def all(d): return {hashlib.sha256(open(os.path.join(d,f),'rb').read()).hexdigest() for f in os.listdir(d)} if os.path.isdir(d) else set()
+a,b=all(sys.argv[1]),all(sys.argv[2]); sys.exit(0 if a and a<=b else 1)
+P
+}
+for _ in $(seq 60); do fam && break; sleep 2; done; shot family
+fam || bad "the family phone's photos did not reach their own folder"
+[ -z "$(ls "$W/pixel/Camera" 2>/dev/null)" ] || bad "a family photo went among the owner's"
+say "a phone joined by invitation, and its photos reached their own folder"
+sleep 5; P=$(grep -c PUT "$R/server.log"); INV=invite2; xcrun simctl uninstall "$UDID" $ID; install; app
+for _ in $(seq 40); do applog; [ "$(grep -c "was already on the Pixel" "$R/app.log")" -ge 3 ] && break; sleep 2; done; sleep 5; applog
+[ "$(grep -c PUT "$R/server.log")" = "$P" ] || bad "a new phone sent photos that were already here"
+say "a new phone with the same photos sent none of them again"
 say "PASSED: $N items, $F files"

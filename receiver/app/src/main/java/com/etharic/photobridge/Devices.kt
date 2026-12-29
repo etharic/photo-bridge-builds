@@ -63,16 +63,33 @@ class Devices(ownerKey: ByteArray, private val load: () -> String?, private val 
         if (ended || now() - o.optLong("seen") > 600_000) { o.put("seen", now()); store() }
     }
 
+    /** What a device says about itself: how much it still has to send, what it gave up on, and what is wrong. */
+    @Synchronized fun health(who: Device, o: JSONObject) {
+        val d = all.firstOrNull { it.getString("id") == who.id } ?: return; val problem = o.optString("problem").take(200)
+        d.put("waiting", o.optInt("waiting")).put("failed", o.optInt("failed"))
+        if (problem.isEmpty()) { d.remove("problem"); d.remove("since") } else { if (!d.has("since")) d.put("since", now()); d.put("problem", problem) }
+        store()
+    }
+
+    /** What the owner should know, not the person using it: a phone that has gone quiet, or one that has had the same trouble for a day. A laptop may rest for a month. */
+    @Synchronized fun trouble(): String? = all.filter { it.has("key") }.firstNotNullOfOrNull { d ->
+        val quiet = (now() - d.optLong("seen")) / DAY; val name = d.getString("name")
+        if (d.optLong("seen") > 0 && quiet >= (if (d.optBoolean("any")) 30 else 4)) "$name has not been in touch for $quiet days."
+        else if (d.has("problem") && now() - d.getLong("since") >= DAY) "$name: ${d.getString("problem")}" else null
+    }
+
     /** For the owner's overview: never any key. */
     @Synchronized fun list(): JSONArray = JSONArray(all.map { o ->
         JSONObject().put("id", o.getString("id")).put("name", o.getString("name")).put("person", o.getString("person")).put("any", o.optBoolean("any"))
             .put("joined", o.has("key")).put("seen", o.optLong("seen"))
+            .put("waiting", o.optInt("waiting")).put("failed", o.optInt("failed")).put("problem", o.optString("problem"))
     })
 
     private fun store() = save(JSONArray(all).toString())
     private fun random(n: Int) = ByteArray(n).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
 
     companion object {
+        private const val DAY = 24 * 3600_000L
         val PEOPLE = listOf("P1", "P2", "P3")
         fun bytes(hex: String) = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 

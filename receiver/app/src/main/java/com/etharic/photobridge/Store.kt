@@ -36,9 +36,9 @@ class Store(
     /** How much may wait here for Google Photos before older photos have to wait. New photos never do. */
     private val batch: () -> Long = { Long.MAX_VALUE },
     /** How much older material may wait on this phone for its turn. */
-    private val queue: Long = 6_000_000_000,
+    private val queue: Long = 10_000_000_000,
     /** Where the files of an album go, and its exact name. */
-    private val shelf: Shelf = Shelf({ null }, { }),
+    private val shelf: Shelf = Shelf({ null }) { },
     private val pictures: File = File(camera.parentFile, "Pictures"),
     private val published: (File) -> Unit,
 ) {
@@ -63,15 +63,19 @@ class Store(
      * Older photos are taken in at once and wait here, checked and out of Google Photos' sight, for a place in a batch. Receiving hardly
      * warms the phone, Google Photos does; and an iPhone that is told to wait needs its app opened to go on.
      */
-    fun queueHold(size: Long = 0): String? {
-        val sum = (records.inState(HELD) + records.inState(RECEIVING)).sumOf { it.getLong("size") }
-        return if (sum > 0 && sum + size > queue) "The Pixel is still working through the older photos it has" else null
+    fun queueHold(size: Long = 0, device: String = Device.OWNER): String? {
+        val all = records.inState(HELD) + records.inState(RECEIVING); val sum = all.sumOf { it.getLong("size") }
+        // One family device may take three tenths, so that nobody's old holiday videos keep the others out.
+        val mine = if (device == Device.OWNER) 0 else all.filter { from(it) == device }.sumOf { it.getLong("size") }
+        return if (sum > 0 && sum + size > queue || mine > 0 && mine + size > queue / 10 * 3) "The Pixel is still working through the older photos it has" else null
     }
+    private fun from(item: JSONObject) = item.optString("device").ifEmpty { Device.OWNER }
 
-    /** Hands Google Photos the next waiting older photos, first come first served, up to these limits and what the batch has room for. Returns their sizes. */
+    /** Hands Google Photos the next waiting older photos, one from each device in turn, up to these limits and what the batch has room for. Returns their sizes. */
     @Synchronized fun release(files: Int = Int.MAX_VALUE, bytes: Long = Long.MAX_VALUE): List<Long> {
         val out = ArrayList<Long>()
-        for (item in records.inState(HELD).sortedBy { it.optLong("heldAt") }) {
+        val turns = records.inState(HELD).sortedBy { it.optLong("heldAt") }.groupBy(::from).values.flatMap { it.withIndex() }.sortedWith(compareBy({ it.index }, { it.value.optLong("heldAt") }))
+        for ((_, item) in turns) {
             val size = item.getLong("size")
             if (out.size >= files || out.isNotEmpty() && out.sum() + size > bytes) break
             if (batchHold(size) != null) { full = true; break }
@@ -91,6 +95,29 @@ class Store(
     fun unsorted(): Map<Album, List<JSONObject>> = onPhone().filter { it.optString("title").isNotEmpty() && !it.optBoolean("sorted") }.groupBy { shelf.album(it.getString("title")) }
     fun inFolder(album: Album) = File(pictures, album.folder).listFiles().orEmpty().count { it.isFile && !it.name.startsWith(".") }
     @Synchronized fun sorted(items: List<JSONObject>) = items.forEach { records.get(it.getString("id"))?.let { now -> records.put(now.put("sorted", true)) } }
+
+    /**
+     * The folder of this album could not be made to back up. Backing up never waits for an album, so its photos move to the camera folder,
+     * where that is sure. "wanted" remembers the album. Returns how many moved.
+     */
+    @Synchronized fun giveUp(album: Album): Int {
+        shelf.note { album.lost = true }
+        return onPhone().filter { it.optString("title").equals(album.title, ignoreCase = true) && !it.has("same") }.onEach { item ->
+            val old = at(item); plain(item); val target = chooseTarget(item)
+            if (target.exists()) old.delete() else Files.move(old.toPath(), target.toPath(), ATOMIC_MOVE)
+            records.put(item.put("file", target.name)); published(target)
+        }.size
+    }
+    private fun plain(item: JSONObject) = item.apply { put("wanted", getString("title")); remove("title") }
+    /** Albums from which Google Photos has now freed something, which proves that their folder is backed up. */
+    @Synchronized fun prove(): List<Album> {
+        val open = shelf.albums().filter { it.on && !it.proven }; if (open.isEmpty()) return open
+        val gone = records.inState(CLEARED).mapTo(HashSet()) { it.optString("title").lowercase() }
+        return open.filter { it.title.lowercase() in gone }.onEach { shelf.note { it.proven = true } }
+    }
+    /** Albums whose photos Google Photos has left alone for an hour or more, although it freed the others. */
+    fun doubtful(): List<Album> { val kept = onPhone().filter { it.optBoolean("kept") && it.optLong("receivedAt") < System.currentTimeMillis() - 3600_000L }.mapTo(HashSet()) { it.optString("title").lowercase() }
+        return shelf.albums().filter { it.on && !it.proven && it.title.lowercase() in kept } }
 
     /** Received items whose file is still on the phone and that Google Photos may yet free. */
     fun waiting() = onPhone().filter { !it.optBoolean("kept") && !it.has("same") }
@@ -131,13 +158,15 @@ class Store(
         }
         val size = item.optLong("size", -1); val chunk = item.optLong("chunkSize", 0)
         if (size <= 0 || chunk !in 1..MAX_CHUNK || !SHA.matches(item.optString("sha256")) || safeName(item.optString("name")) == null) throw BadRequest(400, "bad item")
-        item.optString("title").ifEmpty { null }?.let { item.put("title", shelf.album(it).title) }
+        val wish = item.optString("title")
         // The very same file came before: send nothing. For another album it comes again, as only a file here can be added to one; Google Photos keeps one copy.
-        records.withContent(item.getString("sha256").lowercase()).firstOrNull { it.getLong("size") == size && arrived(it) && item.optString("title").let { t -> t.isEmpty() || t == it.optString("title") } }?.let { twin ->
+        records.withContent(item.getString("sha256").lowercase()).firstOrNull { it.getLong("size") == size && arrived(it) && (wish.isEmpty() || shelf.base(it.optString("title").ifEmpty { it.optString("wanted") }).equals(shelf.base(wish), ignoreCase = true)) }?.let { twin ->
+            for (key in listOf("title", "wanted")) if (twin.has(key)) item.put(key, twin.getString(key)) else item.remove(key)
             records.put(described(item).put("state", twin.getString("state")).put("file", twin.getString("file")).put("same", twin.optString("same").ifEmpty { twin.getString("id") }).put("receivedAt", System.currentTimeMillis()))
             log("${item.getString("name")}: already here as ${twin.getString("file")}"); return status(id)
         }
-        (holdReason(size) ?: if (item.optBoolean("backlog")) queueHold(size) else null)?.let { throw BadRequest(503, it) }
+        (holdReason(size) ?: if (item.optBoolean("backlog")) queueHold(size, from(item)) else null)?.let { throw BadRequest(503, it) }
+        if (wish.isNotEmpty()) item.put("title", shelf.place(wish).title)
         val saved = described(item)
         folder(saved).deleteRecursively()
         folder(saved).mkdirs()
@@ -146,7 +175,7 @@ class Store(
     }
 
     private fun described(item: JSONObject) = JSONObject().also { saved ->
-        for (key in listOf("id", "name", "size", "chunkSize", "sha256", "created", "group", "backlog", "person", "device", "title")) if (item.has(key)) saved.put(key, item.get(key))
+        for (key in listOf("id", "name", "size", "chunkSize", "sha256", "created", "group", "backlog", "person", "device", "title", "wanted")) if (item.has(key)) saved.put(key, item.get(key))
     }
     /** Gone counts only when Google Photos had backed it up. */
     private fun arrived(item: JSONObject) = item.getString("state") == CLEARED || (item.getString("state") == RECEIVED && at(item).exists())
@@ -228,6 +257,7 @@ class Store(
         synchronized(this) {
             // The target is recorded before the move. The move is atomic, so a missing staged file means it happened.
             if (item.getString("state") != PUBLISHING || data(item).exists()) {
+                if (item.optString("title").isNotEmpty() && shelf.album(item.getString("title")).lost) plain(item)
                 val target = chooseTarget(item)
                 records.put(item.put("state", PUBLISHING).put("file", target.name))
                 if (target.exists()) data(item).delete() // the very same file is already there
@@ -320,17 +350,17 @@ class BatteryWatch(private var settled: Boolean, private val saveSettled: () -> 
  * Slows older photos to what the phone can take. Most of the heat is Google Photos working through what arrives, so the
  * answer to each part waits longer the warmer the phone is. The iPhone just sees a slow upload and needs no waking.
  */
-class Pace(private val celsius: () -> Double, private val hold: (Long) -> String?, private val sleep: (Long) -> Unit = Thread::sleep) {
+class Pace(private val celsius: () -> Double, private val hold: (Long, String) -> String?, private val sleep: (Long) -> Unit = Thread::sleep) {
     private val places = java.util.concurrent.Semaphore(6) // uploads the iPhone has given up on may still be waiting here
     /** Waits a little for room and coolness; Cloudflare ends an upload that nobody reads for 30 seconds. Returns why not, or null. */
-    fun before(size: Long): String? {
+    fun before(size: Long, device: String = Device.OWNER): String? {
         // A started file may finish when it is a little too warm for a new one.
-        now(size) ?: return null
-        if (!places.tryAcquire()) return now(size)
-        try { repeat(4) { now(size) ?: return null; sleep(5000) } } finally { places.release() }
-        return now(size)
+        now(size, device) ?: return null
+        if (!places.tryAcquire()) return now(size, device)
+        try { repeat(4) { now(size, device) ?: return null; sleep(5000) } } finally { places.release() }
+        return now(size, device)
     }
     /** Why this one has to wait at this moment, or null. */
-    fun now(size: Long) = hold(size) ?: if (celsius() > (if (size > 0) 38.0 else 38.5)) "The Pixel is cooling down" else null
+    private fun now(size: Long, device: String) = hold(size, device) ?: if (celsius() > (if (size > 0) 38.0 else 38.5)) "The Pixel is cooling down" else null
     fun after() = sleep(when (val c = celsius()) { in 0.0..35.0 -> 1000L; else -> if (c < 36) 5000 else if (c < 37) 15_000 else if (c < 38) 45_000 else 100_000 })
 }

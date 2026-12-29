@@ -1,4 +1,5 @@
 import CryptoKit
+import Network
 import Photos
 
 extension Sequence where Element == UInt8 { var hex: String { map { String(format: "%02x", $0) }.joined() } }
@@ -116,12 +117,13 @@ enum Library {
     }
 
     enum Problem: LocalizedError {
-        case gone, tooBig, empty
+        case gone, tooBig, empty, noWifi
         var errorDescription: String? {
             switch self {
             case .gone: "It is no longer in the photo library."
             case .tooBig: "It is larger than Google Photos accepts (200 MB for a photo, 10 GB for a video)."
             case .empty: "iOS returned an empty file."
+            case .noWifi: "The Wi-Fi went away."
             }
         }
     }
@@ -135,11 +137,35 @@ enum Library {
         let o = PHAssetResourceRequestOptions()
         o.isNetworkAccessAllowed = true
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
-            PHAssetResourceManager.default().requestData(for: resource, options: o, dataReceivedHandler: { writer.add($0) },
-                                                         completionHandler: { error in if let error { done.resume(throwing: error) } else { done.resume() } })
+            let request = PHAssetResourceManager.default().requestData(for: resource, options: o, dataReceivedHandler: { writer.add($0) },
+                                                         completionHandler: { error in if let error { done.resume(throwing: Wifi.shared.lost ? Problem.noWifi : error) } else { done.resume() } })
+            Wifi.shared.reading = request
         }
+        Wifi.shared.reading = nil
         return try writer.finish()
     }
+}
+
+/// With "Optimise iPhone Storage" the original comes from iCloud first, and only iOS decides over which network. So on the phones of
+/// the family nothing is read without Wi-Fi, and a download in progress ends when the Wi-Fi does.
+final class Wifi: @unchecked Sendable {
+    static let shared = Wifi()
+    private let monitor = NWPathMonitor(), lock = NSLock()
+    private var on = false, guarding = false, request: PHAssetResourceDataRequestID?
+    var here: Bool { lock.withLock { on } }
+    var lost: Bool { lock.withLock { guarding && !on } }
+    var reading: PHAssetResourceDataRequestID? { get { lock.withLock { request } } set { lock.withLock { request = newValue }; if newValue != nil, lost { stop() } } }
+
+    func start() {
+        monitor.pathUpdateHandler = { [self] path in
+            let good = path.status == .satisfied && !path.isExpensive && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
+            lock.withLock { on = good }
+            if lost { stop() }
+        }
+        monitor.start(queue: DispatchQueue(label: "wifi"))
+    }
+    func guardDownloads(_ yes: Bool) { lock.withLock { guarding = yes } }
+    private func stop() { if let id = lock.withLock({ request }) { PHAssetResourceManager.default().cancelDataRequest(id) } }
 }
 
 /// Splits a stream into sealed chunk files 0, 1, 2... Checksums are of the original content. PhotoKit calls it from one queue at a time.

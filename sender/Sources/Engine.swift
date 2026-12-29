@@ -1,4 +1,5 @@
 import BackgroundTasks
+import CryptoKit
 import Photos
 import SwiftUI
 import UserNotifications
@@ -24,6 +25,11 @@ struct Staged: Codable {
     @Published private(set) var reachable: Bool?
     @Published private(set) var problem: String?
     @Published private(set) var working = false
+    @Published private(set) var joining = false
+    @Published private(set) var photosAllowed = false
+    /// The charger automation has run at least once.
+    @Published private(set) var automated = UserDefaults.standard.bool(forKey: "automated")
+    private var family: Bool { pairing?.family == true }
     @Published private(set) var pairing: Pairing?
     var backgroundCompletion: [String: () -> Void] = [:]
 
@@ -81,6 +87,7 @@ struct Staged: Codable {
                 task.expirationHandler = { work.cancel(); task.setTaskCompleted(success: false) }
             }
         }
+        Wifi.shared.start(); Wifi.shared.guardDownloads(pairing?.family == true)
         _ = (session, olderSession) // reconnects to transfers iOS finished while the app was closed
         #if targetEnvironment(simulator)
         let test = ProcessInfo.processInfo.environment // automated test on the build server
@@ -90,19 +97,43 @@ struct Staged: Codable {
     }
 
     func pair(_ url: URL) {
+        if url.host() == "join" { Task { await join(url) }; return }
         guard let new = Pairing(url) else { problem = "That was not a Photo Bridge code."; return }
         if new == pairing { Task { await run("paired again") }; return }
+        use(new)
+    }
+    private func use(_ new: Pairing) {
         save(new)
+        Wifi.shared.guardDownloads(new.family)
         log("paired")
         Task {
             #if !targetEnvironment(simulator)
-            _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+            // The owner hears about trouble on a phone of the family, not the person who uses it.
+            if !new.family { _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) }
             #endif
             // Staged files are sealed with the old key.
             await cancelAll()
             for row in ledger.rows(.staged, .sending) { await prepareAgain(row) }
             await run("pairing")
         }
+    }
+    /// Uses a one-time invitation. The new key is kept before it is sent, so if the answer gets lost the same invitation can be opened again.
+    private func join(_ url: URL) async {
+        guard let guest = Pairing(url, host: "join") else { problem = "That was not a Photo Bridge invitation."; return }
+        if let pairing, !pairing.family { problem = "This iPhone is already paired, so the invitation was not used."; return } // the owner opened a link meant for someone else
+        let key = defaults.data(forKey: "nextKey") ?? SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        defaults.set(key, forKey: "nextKey")
+        joining = true; defer { joining = false }
+        guard let a = try? await call("POST", "/v1/join", try! JSONSerialization.data(withJSONObject: ["key": key.hex]), as: guest), a.code != 0 else {
+            problem = "The Pixel did not answer. Check the Wi-Fi and open the invitation again."; return
+        }
+        guard a.code == 200, let o = try? JSONSerialization.jsonObject(with: a.body) as? [String: Any], let name = o["name"] as? String else {
+            if !family { problem = "This invitation has run out or was used already. Ask for a new one." } // connected already: opening it twice is no trouble
+            return
+        }
+        var new = guest; new.secret = key; new.name = name
+        defaults.removeObject(forKey: "nextKey"); problem = nil
+        use(new)
     }
     private func save(_ new: Pairing) { pairing = new; defaults.set(try? JSONEncoder().encode(new), forKey: "pairing") }
 
@@ -117,16 +148,19 @@ struct Staged: Codable {
             runAgain = false
             log("looking for new items (\(why))")
             problem = nil
+            if why == "Shortcuts", !automated { automated = true; defaults.set(true, forKey: "automated") }
             guard pairing != nil else { problem = "Not paired with the Pixel yet."; return }
             guard await PHPhotoLibrary.requestAuthorization(for: .readWrite) == .authorized else {
-                problem = "Photo Bridge needs Full Access to your photos. Change it in Settings > Apps > Photo Bridge > Photos."; return
+                problem = "Photo Bridge needs Full Access to your photos. Change it in Settings > Apps > Photo Bridge > Photos."; photosAllowed = false; await tell(); return
             }
+            photosAllowed = true
             await scan()
             if await checkPixel() { await reconcile() }
             await requeue()
             await listOlder()
             await stage()
             await sendLog()
+            await tell()
         } while runAgain && !Task.isCancelled
     }
 
@@ -188,6 +222,7 @@ struct Staged: Codable {
         defer { staging = false }
         if ledger.count(.found, backlog: true) < 50, defaults.string(forKey: "backlog") == "on" { await listOlder() }
         while !Task.isCancelled {
+            if family, !Wifi.shared.here { return } // the original may have to come from iCloud first
             let used = stagedFiles().reduce(0) { total, item in total + chunksLeft(item).reduce(0) { $0 + min(item.chunkSize, item.size - $1 * item.chunkSize) } }
             let room = freeSpace() - keepFreeGB * 1_000_000_000
             let candidates = ledger.next(backlog: false)
@@ -220,9 +255,16 @@ struct Staged: Codable {
             try? FileManager.default.removeItem(at: target)
             try FileManager.default.moveItem(at: work, to: target)
             try ledger.staged(row.key, sha: made.sha, wire: id, size: made.size)
+            // A new iPhone of the same person has photos that came from the old one: ask first. No answer means sending as always.
+            if family, let a = try? await call("POST", "/v1/items", try! JSONSerialization.data(withJSONObject: self.about(item))), a.code == 200,
+               let o = try? JSONSerialization.jsonObject(with: a.body) as? [String: Any], Self.arrived.contains(o["state"] as? String ?? "") {
+                try ledger.received(row.key); try? FileManager.default.removeItem(at: target); log("\(row.name) was already on the Pixel"); return
+            }
             for n in made.chunks.indices { submit(item, n) }
         } catch Library.Problem.gone {
             log("\(row.name) was deleted from the iPhone before it was sent"); try? ledger.forget(row.key)
+        } catch Library.Problem.noWifi {
+            log("\(row.name) waits for Wi-Fi")
         } catch Library.Problem.tooBig {
             fail(row.key, row.name, Library.Problem.tooBig.localizedDescription)
         } catch {
@@ -260,10 +302,15 @@ struct Staged: Codable {
         if added > 0 { log("queued \(added) chunks again") }
     }
 
-    private func submit(_ item: Staged, _ n: Int, delay: TimeInterval = 0) {
-        guard let pairing else { return }
+    private func about(_ item: Staged) -> [String: Any] {
         var about: [String: Any] = ["id": item.id, "name": item.name, "group": item.group, "size": item.size, "created": item.created, "chunkSize": item.chunkSize, "sha256": item.sha256]
         if item.backlog == true { about["backlog"] = true }
+        return about
+    }
+
+    private func submit(_ item: Staged, _ n: Int, delay: TimeInterval = 0) {
+        guard let pairing else { return }
+        let about = self.about(item)
         var r = pairing.request("PUT", "/v1/items/\(item.id)/chunks/\(n)", headers: ["item": String(decoding: try! JSONSerialization.data(withJSONObject: about), as: UTF8.self), "sha256": item.chunkHashes[n]],
                                 length: min(item.chunkSize, item.size - n * item.chunkSize))
         if item.backlog == true { r.setValue(digest("\(item.id)/\(n)"), forHTTPHeaderField: "X-Wait") }
@@ -288,7 +335,7 @@ struct Staged: Codable {
         case 503: // paused: full or hot. Not a failure.
             submit(item, n, delay: 900)
         case 401:
-            problem = "The Pixel no longer accepts this iPhone. Scan its code again."
+            problem = Self.refused(family)
             submit(item, n, delay: 900)
         case 0:
             if (error as? URLError)?.code == .cancelled { requeueLater(); return } // also what happens after the app is swiped away
@@ -329,8 +376,9 @@ struct Staged: Codable {
 
     // MARK: Pixel
 
-    private func call(_ method: String, _ path: String, _ plain: Data = Data()) async throws -> Answer {
-        guard let p = pairing else { throw URLError(.badURL) }
+    private static func refused(_ family: Bool) -> String { "The Pixel no longer accepts this iPhone. " + (family ? "Ask for a new invitation." : "Scan its code again.") }
+    private func call(_ method: String, _ path: String, _ plain: Data = Data(), as guest: Pairing? = nil) async throws -> Answer {
+        guard let p = guest ?? pairing else { throw URLError(.badURL) }
         var sealed = Data()
         for start in stride(from: 0, to: plain.count, by: Seal.segment) { sealed.append(Seal.close(plain.subdata(in: start..<min(start + Seal.segment, plain.count)), p.secret)) }
         let (data, response) = try await direct.upload(for: p.request(method, path, length: plain.count), from: sealed)
@@ -350,7 +398,7 @@ struct Staged: Codable {
             return contact()
         }
         catch URLError.userAuthenticationRequired {
-            problem = "The Pixel no longer accepts this iPhone. Scan its code again."; log("the Pixel refused this pairing"); reachable = false; status = nil; return false
+            problem = Self.refused(family); log("the Pixel refused this pairing"); reachable = false; status = nil; return false
         } catch { log("the Pixel did not answer: \(error.localizedDescription)") }
         reachable = false; status = nil
         let last = defaults.object(forKey: "lastContact") as? Date ?? .now
@@ -392,6 +440,32 @@ struct Staged: Codable {
         try? ledger.set(row.key, .found)
     }
 
+    /// How this phone is doing, for the owner's overview.
+    private func tell() async {
+        guard family, reachable != false else { return }
+        let o: [String: Any] = ["waiting": waiting + older, "failed": failed.count, "problem": problem ?? ""]
+        _ = try? await call("POST", "/v1/health", try! JSONSerialization.data(withJSONObject: o))
+    }
+
+    // MARK: The family, on the owner's iPhone
+
+    struct Relative: Decodable, Identifiable { var id: String, name: String, person: String, joined: Bool, seen: Double, waiting: Int, failed: Int, problem: String, arrived: Int }
+    private struct Relatives: Decodable { var devices: [Relative] }
+    private struct Invitation: Decodable { var invite: String, page: String? }
+
+    func relatives() async -> [Relative]? {
+        guard let a = try? await call("POST", "/v1/devices", Data("{}".utf8)), a.code == 200 else { return nil }
+        return try? JSONDecoder().decode(Relatives.self, from: a.body).devices
+    }
+    /// A link that works once and runs out after a day. What it holds stands after the #, which a browser never sends anywhere.
+    func invite(_ name: String, _ person: String) async -> URL? {
+        guard let pairing, let body = try? JSONSerialization.data(withJSONObject: ["name": name, "person": person, "minutes": 1440] as [String: Any]),
+              let a = try? await call("POST", "/v1/invite", body), a.code == 200, let i = try? JSONDecoder().decode(Invitation.self, from: a.body), let page = i.page else { return nil }
+        var q = URLComponents(); q.queryItems = [.init(name: "u", value: pairing.relay.absoluteString), .init(name: "r", value: pairing.relayKey), .init(name: "k", value: i.invite)]
+        return URL(string: page + "#" + (q.percentEncodedQuery ?? ""))
+    }
+    func removeRelative(_ id: String) async { _ = try? await call("POST", "/v1/remove", try! JSONSerialization.data(withJSONObject: ["id": id])) }
+
     private func sendLog() async {
         guard reachable == true, let text = try? Data(contentsOf: logFile) else { return }
         _ = try? await call("POST", "/v1/log", Data(text.suffix(200_000)))
@@ -415,7 +489,7 @@ struct Staged: Codable {
         lastReceived = ledger.lastReceived
         // Set ahead of time, so it appears even if iOS never runs the app again.
         let center = UNUserNotificationCenter.current()
-        if waiting + olderListed == 0 { center.removePendingNotificationRequests(withIdentifiers: ["stalled"]); defaults.removeObject(forKey: "waitingSince") }
+        if waiting + olderListed == 0 || family { center.removePendingNotificationRequests(withIdentifiers: ["stalled"]); defaults.removeObject(forKey: "waitingSince") }
         else {
             let due = max(lastReceived ?? .distantPast, waitingSince).addingTimeInterval(3 * 24 * 3600)
             guard due > .now else { return } // already shown
@@ -433,6 +507,7 @@ struct Staged: Codable {
 
     /// At most one alert of each kind a day.
     private func notify(_ kind: String, _ title: String, _ body: String) {
+        if family { return } // the owner sees it in the overview
         if let last = defaults.object(forKey: "alert-\(kind)") as? Date, last > .now.addingTimeInterval(-24 * 3600) { return }
         defaults.set(Date.now, forKey: "alert-\(kind)")
         let content = UNMutableNotificationContent()

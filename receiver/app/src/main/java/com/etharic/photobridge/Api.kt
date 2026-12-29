@@ -8,6 +8,7 @@ class Api(private val store: Store, private val log: (String) -> Unit, private v
           private val list: (String?) -> org.json.JSONArray, private val saveSenderLog: (Device, String) -> Unit,
           private val join: (Device, String) -> JSONObject,
           private val pace: Pace? = null,
+          private val health: (Device, JSONObject) -> Unit = { _, _ -> },
           private val control: (String, JSONObject) -> JSONObject? = { _, _ -> null }) {
     fun handle(who: Device, r: Request): Response = try { route(who, r, r.path.substringBefore('?').trim('/').split('/')) }
         catch (e: BadRequest) { error(e.status, e.message!!) }
@@ -24,6 +25,7 @@ class Api(private val store: Store, private val log: (String) -> Unit, private v
         p.size >= 3 && p[1] == "items" && '.' in p[2] -> error(400, "bad id")
         r.method == "GET" && p == listOf("v1", "status") -> ok(status(who))
         r.method == "POST" && p == listOf("v1", "log") -> { saveSenderLog(who, text(r)); ok(JSONObject()) }
+        r.method == "POST" && p == listOf("v1", "health") -> { health(who, JSONObject(text(r))); ok(JSONObject()) }
         r.method == "GET" && p == listOf("v1", "items") -> Response(200, own(who, list(r.path.substringAfter("state=", "").ifEmpty { null })).toString())
         r.method == "POST" && p == listOf("v1", "items") -> answer(who, store.register(described(who, JSONObject(text(r)))))
         r.method == "GET" && p.size == 3 && p[1] == "items" -> answer(who, store.status(who.inner(p[2])))
@@ -31,7 +33,7 @@ class Api(private val store: Store, private val log: (String) -> Unit, private v
         r.method == "PUT" && p.size == 5 && p[1] == "items" && p[3] == "chunks" -> {
             // Each chunk carries its item's description, so a queued upload never depends on an earlier call.
             val id = who.inner(p[2]); val item = r.headers["item"]?.let(::JSONObject); val slow = pace?.takeIf { item?.optBoolean("backlog") == true && !store.has(id) }
-            slow?.before(if (store.knows(id)) 0 else item!!.optLong("size"))?.let { throw BadRequest(503, it) }
+            slow?.before(if (store.knows(id)) 0 else item!!.optLong("size"), who.id)?.let { throw BadRequest(503, it) }
             item?.let {
                 if (item.optString("id") != p[2]) throw BadRequest(400, "that describes another item")
                 store.register(described(who, item))

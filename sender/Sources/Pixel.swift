@@ -10,10 +10,14 @@ struct PixelStatus: Decodable { var accepting: Bool, reason: String?, free: Int,
 /// What the pairing code holds: where the relay is, and the key that only the two phones have.
 struct Pairing: Codable, Equatable {
     var relay: URL, relayKey: String, secret: Data
+    /// Set on the phones of the family: the name the owner gave this one. The owner's own iPhone has none.
+    var name: String?
+    var family: Bool { name != nil }
 
-    init?(_ url: URL) {
+    /// `host` is "pair" for the owner's code on the Pixel and "join" for a one-time invitation, whose key can do nothing but join.
+    init?(_ url: URL, host: String = "pair") {
         let q = Dictionary((URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { a, _ in a })
-        guard url.scheme == "photobridge", url.host() == "pair", let u = q["u"], let relay = URL(string: u), relay.host() != nil, let r = q["r"], !r.isEmpty, let k = q["k"], k.count == 64 else { return nil }
+        guard url.scheme == "photobridge", url.host() == host, let u = q["u"], let relay = URL(string: u), relay.host() != nil, let r = q["r"], !r.isEmpty, let k = q["k"], k.count == 64 else { return nil }
         let bytes = stride(from: 0, to: 64, by: 2).compactMap { UInt8(k.dropFirst($0).prefix(2), radix: 16) }
         guard bytes.count == 32 else { return nil }
         self.relay = relay; relayKey = r; secret = Data(bytes)
