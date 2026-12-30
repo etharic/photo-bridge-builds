@@ -450,12 +450,16 @@ struct Staged: Codable {
     // MARK: The family, on the owner's iPhone
 
     struct Relative: Decodable, Identifiable { var id: String, name: String, person: String, joined: Bool, seen: Double, waiting: Int, failed: Int, problem: String, arrived: Int }
-    private struct Relatives: Decodable { var devices: [Relative] }
+    private struct Relatives: Decodable { var devices: [Relative], people: [String]? }
+    /// Whose photos there are. Only the Pixel knows the names: this code is also built in public.
+    @Published private(set) var people: [String] = []
     private struct Invitation: Decodable { var invite: String, page: String? }
 
     func relatives() async -> [Relative]? {
         guard let a = try? await call("POST", "/v1/devices", Data("{}".utf8)), a.code == 200 else { return nil }
-        return try? JSONDecoder().decode(Relatives.self, from: a.body).devices
+        guard let r = try? JSONDecoder().decode(Relatives.self, from: a.body) else { return nil }
+        people = r.people ?? []
+        return r.devices
     }
     /// A link that works once and runs out after a day. What it holds stands after the #, which a browser never sends anywhere.
     func invite(_ name: String, _ person: String) async -> URL? {

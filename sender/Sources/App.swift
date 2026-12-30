@@ -113,14 +113,15 @@ struct FamilyScreen: View {
     @State private var all: [Engine.Relative]?
     @State private var failed = false
     @State private var name = ""
-    @State private var person = "P2"
+    @State private var person = ""
+    @State private var refused = false
     @State private var link: URL?
     @State private var leaving: Engine.Relative?
 
     var body: some View {
-        List { phones; adding }
+        List { phones; if !(engine.people.isEmpty) { adding } }
         .navigationTitle("Family")
-        .onChange(of: name) { link = nil }.onChange(of: person) { link = nil }
+        .onChange(of: name) { link = nil; refused = false }.onChange(of: person) { link = nil; refused = false }
         .task { await load() }.refreshable { await load() }
         .confirmationDialog("Remove \(leaving?.name ?? "")?", isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }), titleVisibility: .visible, presenting: leaving) { r in
             Button("Remove", role: .destructive) { Task { await engine.removeRelative(r.id); await load() } }
@@ -148,11 +149,12 @@ struct FamilyScreen: View {
     private var adding: some View {
         Section {
             TextField("Name, such as Anna's iPhone", text: $name)
-            Picker("Person", selection: $person) { ForEach(["P1", "P2", "P3"], id: \.self) { Text($0) } }
-            if let link { ShareLink("Send the invitation", item: link) } else { Button("Make an invitation") { Task { await invite() } }.disabled(trimmed.isEmpty) }
+            Picker("Person", selection: $person) { Text("Choose").tag(""); ForEach(engine.people, id: \.self) { Text($0).tag($0) } }
+            if let link { ShareLink("Send the invitation", item: link) } else { Button("Make an invitation") { Task { await invite() } }.disabled(trimmed.isEmpty || person.isEmpty) }
+            if refused { Text("The Pixel did not make an invitation. Try again.").foregroundStyle(.orange) }
         } header: { Text("Add a phone") } footer: { Text("The invitation works once and runs out after a day. Send it only to the person it is for.") }
     }
-    private func invite() async { link = await engine.invite(trimmed, person); failed = link == nil; await load() }
+    private func invite() async { link = await engine.invite(trimmed, person); refused = link == nil; await load() }
     private func load() async { let now = await engine.relatives(); if let now { all = now }; failed = now == nil && all == nil }
 }
 
